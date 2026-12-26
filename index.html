@@ -3,27 +3,45 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Boxe com Câmera - 2 Jogadores</title>
+<title>Boxe 3D - 2 Jogadores</title>
 <style>
   html,body{margin:0;height:100%;overflow:hidden;background:#111;color:#fff;font-family:system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
-  canvas{display:block;width:100%;height:100%}
-  #menu{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;background:#111e;overflow:auto}
+  canvas{display:block}
+  .cam{position:fixed;left:50%;bottom:8px;transform:translateX(-50%) scaleX(-1);width:22vw;border:3px solid #fff;border-radius:10px;opacity:.9}
+  #menu{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;background:#111;overflow:auto}
   h1{font-size:clamp(32px,7vw,64px);margin:0 0 12px}
-  p{max-width:560px;line-height:1.5;margin:6px}
+  p{max-width:600px;line-height:1.5;margin:6px}
   button{font-size:26px;font-weight:700;padding:16px 42px;margin-top:18px;border:0;border-radius:40px;background:#e53935;color:#fff}
   button:disabled{opacity:.5}
+  #hud,#meio{position:fixed;pointer-events:none}
+  #hud{inset:0}
+  #meio{left:0;right:0;top:36%;text-align:center;font-size:9vmin;font-weight:900;text-shadow:0 3px 8px #000}
+  #meio small{display:block;font-size:4vmin}
+  .linha{position:absolute;left:50%;top:0;bottom:0;width:6px;margin-left:-3px;background:#fff}
+  .barra{position:absolute;top:14px;width:40%;height:4vmin;border:3px solid #fff;border-radius:8px;background:#0008;overflow:hidden}
+  .barra i{display:block;height:100%;width:100%;transition:width .2s}
+  .aviso{position:absolute;top:18%;width:50%;text-align:center;font-size:7vmin;font-weight:900;text-shadow:0 3px 6px #000}
+  #tempo{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:#000c;border-radius:10px;padding:2px 14px;font-size:6vmin;font-weight:900}
   .hide{display:none!important}
 </style>
 </head>
 <body>
-<canvas id="c"></canvas>
-<video id="v" playsinline muted class="hide"></video>
+<video id="v" class="cam" playsinline muted></video>
+<div id="hud" class="hide">
+  <div class="linha"></div>
+  <div class="barra" style="left:2%"><i id="vida0" style="background:#2196f3"></i></div>
+  <div class="barra" style="right:2%"><i id="vida1" style="background:#ff5252"></i></div>
+  <div class="aviso" id="aviso0" style="left:0"></div>
+  <div class="aviso" id="aviso1" style="right:0"></div>
+  <div id="tempo"></div>
+</div>
+<div id="meio"></div>
 <div id="menu">
-  <h1>🥊 Boxe 2P</h1>
-  <p>Apoie o tablet deitado. Os dois ficam lado a lado, a uns 2 metros, <b>sem alcançar um ao outro</b>.</p>
-  <p><b>Soco:</b> estique o braço rápido para o lado do adversário.<br>
-     <b>Defesa:</b> as duas mãos perto do rosto.<br>
-     <b>Esquiva:</b> abaixe a cabeça.</p>
+  <h1>🥊 Boxe 3D</h1>
+  <p>Tablet deitado. Os dois ficam lado a lado, <b>de frente para a câmera</b>, a uns 2 metros, sem alcançar um ao outro.</p>
+  <p><b>Soco:</b> dê o soco para a frente, na direção do tablet.<br>
+     <b>Defesa:</b> mãos na frente do rosto.<br>
+     <b>Esquiva:</b> incline o corpo para o lado ou abaixe.</p>
   <button id="start">Começar</button>
   <p id="msg"></p>
 </div>
@@ -31,29 +49,234 @@
 <script type="module">
 const CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
 const MODELO = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+const $ = id => document.getElementById(id);
+const video = $("v"), btn = $("start"), msg = $("msg");
+const DURACAO = 60, IMPACTO = 160, ESPERA = 450, CORES = [0x2196f3, 0xff5252];
 
-const canvas = document.getElementById("c"), ctx = canvas.getContext("2d");
-const video = document.getElementById("v"), menu = document.getElementById("menu");
-const btn = document.getElementById("start"), msg = document.getElementById("msg");
+let THREE, renderer, cena, cameras, landmarker, audio;
+let jogadores = [], estado = "menu", desde = 0, ultimoVideo = -1, antes = 0, vencedor = "";
 
-const DURACAO = 60, VOO = 450, ESPERA = 500;
-const CORES = ["#2196f3", "#ff5252"];
-let W = 0, H = 0, landmarker, audio;
-let estado = "menu", tempoEstado = 0, ultimoVideo = -1;
-let jogadores = [novo(0), novo(1)], socos = [], textos = [], vencedor = "";
-
-function novo(i){
-  return { i, hp:100, pose:null, visto:0, base:null, guarda:false, abaixado:false,
-           ultimoSoco:0, maos:[{armado:true,ext:null,t:0},{armado:true,ext:null,t:0}] };
+/* ---------- cenário e avatares ---------- */
+function malha(geo, cor, x=0, y=0, z=0){
+  const m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({color:cor}));
+  m.position.set(x,y,z); return m;
 }
 
+function montarCena(){
+  renderer = new THREE.WebGLRenderer({antialias:true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  document.body.prepend(renderer.domElement);
+  cena = new THREE.Scene(); cena.background = new THREE.Color(0x1b1b3a);
+  cena.add(new THREE.HemisphereLight(0xffffff, 0x445566, 2.4));
+  const sol = new THREE.DirectionalLight(0xffffff, 1.2); sol.position.set(2,5,3); cena.add(sol);
+
+  cena.add(malha(new THREE.BoxGeometry(5,.3,5), 0xd9c7a3, 0,-.15,0));       // ringue
+  for(const x of [-2.4,2.4]) for(const z of [-2.4,2.4])
+    cena.add(malha(new THREE.CylinderGeometry(.08,.08,1.4), 0x888888, x,.7,z));
+  for(const y of [.6,.95,1.3]){
+    for(const z of [-2.4,2.4]) cena.add(malha(new THREE.BoxGeometry(4.8,.04,.04), 0xe53935, 0,y,z));
+    for(const x of [-2.4,2.4]) cena.add(malha(new THREE.BoxGeometry(.04,.04,4.8), 0xe53935, x,y,0));
+  }
+  for(let i=0;i<220;i++){                                                  // torcida
+    const a = i*2.39996, r = 5 + (i%5)*.6;
+    cena.add(malha(new THREE.SphereGeometry(.2,8,6), [0xffcc99,0x8d5524,0xc68642,0x7986cb,0x81c784][i%5],
+      Math.cos(a)*r, .2+(i%5)*.45, Math.sin(a)*r));
+  }
+  cameras = [0,1].map(() => new THREE.PerspectiveCamera(55, 1, .1, 50));
+  redimensionar(); addEventListener("resize", redimensionar);
+}
 function redimensionar(){
-  const r = devicePixelRatio || 1;
-  W = innerWidth; H = innerHeight;
-  canvas.width = W*r; canvas.height = H*r;
-  ctx.setTransform(r,0,0,r,0,0);
+  renderer.setSize(innerWidth, innerHeight);
+  cameras.forEach(c => { c.aspect = innerWidth/2/innerHeight; c.updateProjectionMatrix(); });
 }
-addEventListener("resize", redimensionar); redimensionar();
+
+// Boneco olhando para -z; o jogador 2 é girado 180°
+function criarAvatar(i){
+  const g = new THREE.Group(), cor = CORES[i], pele = i ? 0xc68642 : 0xffcc99;
+  g.position.z = i ? -.8 : .8; g.rotation.y = i ? Math.PI : 0;
+  const corpo = new THREE.Group(); g.add(corpo);
+  const tronco = malha(new THREE.CapsuleGeometry(.24,.34,6,14), cor, 0,1.02,0);
+  const cabeca = malha(new THREE.SphereGeometry(.24,24,18), pele, 0,1.62,0);
+  cabeca.add(malha(new THREE.SphereGeometry(.25,24,12,0,Math.PI*2,0,Math.PI*.38), i?0x222222:0x5d4037));
+  for(const x of [-.08,.08]) cabeca.add(malha(new THREE.SphereGeometry(.032,10,8), 0x111111, x,.02,-.225));
+  cabeca.add(malha(new THREE.BoxGeometry(.1,.02,.02), 0x7a2020, 0,-.09,-.22));
+  corpo.add(tronco, cabeca);
+  for(const x of [-.14,.14]) g.add(malha(new THREE.CapsuleGeometry(.09,.5,4,10), 0x263238, x,.38,0));
+
+  const bracos = [-1,1].map(lado => {
+    const luva = malha(new THREE.SphereGeometry(.15,20,14), cor, lado*.25,1.4,-.3);
+    const punho = malha(new THREE.CylinderGeometry(.09,.09,.08), 0xffffff, 0,0,.13);
+    punho.rotation.x = Math.PI/2; luva.add(punho);
+    const braco = malha(new THREE.CylinderGeometry(.065,.065,1,10), pele);
+    corpo.add(braco, luva);
+    return { lado, luva, braco, ombro:new THREE.Vector3(lado*.29,1.28,0) };
+  });
+  cena.add(g);
+  return { g, corpo, cabeca, bracos };
+}
+
+function novo(i, avatar){
+  return { i, av:avatar, hp:100, visto:-1e9, base:null, medida:null, guarda:false, incl:0, abaixa:0, ultimo:0, aviso:"", avisoAte:0, tonto:0,
+    maos:[0,1].map(k => ({ x:(k?1:-1)*.1, y:.35, f:.35, anterior:null, t:0, armado:true, soco:0, acertou:true })) };
+}
+
+/* ---------- câmera e movimentos ---------- */
+const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
+const lim = (v,a,b) => Math.min(b, Math.max(a,v));
+
+function detectar(agora){
+  if(video.readyState < 2 || video.currentTime === ultimoVideo) return;
+  ultimoVideo = video.currentTime;
+  const r = landmarker.detectForVideo(video, agora);
+  const pessoas = (r.landmarks||[]).map((tela,n) => ({ tela, mundo:r.worldLandmarks[n], x:1-tela[0].x }))
+    .sort((a,b) => a.x-b.x);
+  const lados = [null,null];
+  if(pessoas.length >= 2){ lados[0] = pessoas[0]; lados[1] = pessoas[pessoas.length-1]; }
+  else if(pessoas.length) lados[pessoas[0].x < .5 ? 0 : 1] = pessoas[0];
+  lados.forEach((p,i) => p && analisar(jogadores[i], p, agora));
+}
+
+function analisar(j, {tela, mundo}, agora){
+  j.visto = agora;
+  const prop = (video.videoHeight||3)/(video.videoWidth||4);
+  const nariz = tela[0];
+  const largura = Math.max(.04, Math.hypot(tela[11].x-tela[12].x, (tela[11].y-tela[12].y)*prop));
+  j.medida = { x:nariz.x, y:nariz.y*prop, l:largura };
+  if(j.base){
+    j.incl = lim(-(j.medida.x-j.base.x)/j.base.l, -1.4, 1.4);   // positivo = direita do jogador
+    j.abaixa = lim((j.medida.y-j.base.y)/j.base.l, 0, 1.4);
+  }
+  // no boneco: braço 0 = esquerdo do jogador (pontos 11,13,15), 1 = direito (12,14,16)
+  [[11,13,15],[12,14,16]].forEach(([o,c,p], k) => {
+    if(tela[p].visibility < .35) return;
+    const m = j.maos[k], om = mundo[o], pu = mundo[p];
+    const braco = Math.max(.3, dist(om,mundo[c]) + dist(mundo[c],pu));
+    const x = -(pu.x-om.x)/braco, y = -(pu.y-om.y)/braco, f = lim((om.z-pu.z)/braco, -.2, 1);
+    const dt = (agora-m.t)/1000;
+    const vel = m.anterior === null || dt > .3 ? 0 : (f-m.anterior)/dt;
+    m.anterior = f; m.t = agora;
+    m.x = x; m.y = y; m.f = f;
+    if(f < .45) m.armado = true;
+    if(estado === "luta" && m.armado && f > .65 && vel > 1.3 && y > -.5 && agora-j.ultimo > ESPERA){
+      m.armado = false; m.soco = agora; m.acertou = false; j.ultimo = agora;
+      som(320, .07, "triangle");
+    }
+  });
+  const d = k => Math.hypot(tela[k].x-nariz.x, (tela[k].y-nariz.y)*prop) / largura;
+  j.guarda = d(15) < .9 && d(16) < .9 && j.maos.every(m => m.f < .7);
+}
+
+/* ---------- jogo ---------- */
+function mudar(e){ estado = e; desde = performance.now(); }
+function reiniciar(){
+  jogadores = jogadores.map((j,i) => novo(i, j.av));
+  mudar("esperando");
+}
+function avisar(j, texto, agora){ j.aviso = texto; j.avisoAte = agora+700; }
+
+function golpear(de, agora){
+  const alvo = jogadores[1-de.i];
+  // os jogadores se olham: a direita de um é a esquerda do outro
+  const desvio = Math.abs(alvo.incl + de.incl);
+  if(desvio > .65 || alvo.abaixa > .55){ avisar(alvo, "ESQUIVOU!", agora); som(600,.1,"sine"); }
+  else if(alvo.guarda){ alvo.hp -= 2; avisar(alvo, "DEFENDEU!", agora); som(200,.1); }
+  else { alvo.hp -= 8; alvo.tonto = agora; avisar(alvo, "POW!", agora); som(90,.25,"sawtooth"); navigator.vibrate?.(80); }
+  alvo.hp = Math.max(0, alvo.hp);
+}
+
+function atualizar(agora){
+  const [a,b] = jogadores;
+  const presentes = jogadores.every(j => agora-j.visto < 500);
+  if(estado === "esperando"){
+    if(!presentes) desde = agora;
+    else if(agora-desde > 1500) mudar("contagem");
+  }else if(estado === "contagem"){
+    if(agora-desde > 3000){
+      jogadores.forEach(j => j.base = j.medida);       // posição neutra de cada um
+      mudar("luta"); som(880,.6);
+    }
+  }else if(estado === "luta"){
+    for(const j of jogadores) for(const m of j.maos)
+      if(!m.acertou && agora-m.soco > IMPACTO){ m.acertou = true; golpear(j, agora); }
+    if(a.hp <= 0 || b.hp <= 0 || agora-desde > DURACAO*1000){
+      vencedor = a.hp === b.hp ? "Empate!" : `Jogador ${a.hp > b.hp ? 1 : 2} venceu!`;
+      mudar("fim"); som(150,.9,"sawtooth");
+    }
+  }
+}
+
+let alvoPos, direcao, eixoY;
+function animar(j, agora, dt){
+  const s = 1 - Math.exp(-dt*18), av = j.av;
+  av.corpo.position.x += (j.incl*.38 - av.corpo.position.x)*s;
+  av.corpo.position.y += (-j.abaixa*.35 - av.corpo.position.y)*s;
+  av.corpo.rotation.z += (-j.incl*.18 - av.corpo.rotation.z)*s;
+  av.cabeca.rotation.x = Math.max(0, 1-(agora-j.tonto)/350)*.6;     // cabeça vai para trás no golpe
+  const caiu = estado === "fim" && j.hp <= 0;
+  av.g.rotation.x += ((caiu ? 1.4 : 0) - av.g.rotation.x)*s*.3;
+
+  av.bracos.forEach((b,k) => {
+    const m = j.maos[k];
+    alvoPos.set(b.ombro.x + lim(m.x,-1,1)*.55, b.ombro.y + lim(m.y,-1,1)*.6, -.12 - Math.max(0,m.f)*.65);
+    const t = (agora-m.soco)/(IMPACTO*2);
+    if(t < 1){                                            // golpe completo até o rosto do adversário
+      const forca = Math.sin(t*Math.PI);
+      alvoPos.x += (0 - alvoPos.x)*forca*.8;
+      alvoPos.y += (1.6 - alvoPos.y)*forca;
+      alvoPos.z += (-1.35 - alvoPos.z)*forca;
+    }
+    b.luva.position.lerp(alvoPos, t < 1 ? 1 : s);
+    direcao.subVectors(b.luva.position, b.ombro);
+    b.braco.scale.y = direcao.length();
+    b.braco.position.copy(b.ombro).addScaledVector(direcao, .5);
+    b.braco.quaternion.setFromUnitVectors(eixoY, direcao.normalize());
+  });
+}
+
+function transparencia(av, v){
+  av.g.traverse(o => { if(o.material){ o.material.transparent = true; o.material.opacity = v; o.material.depthWrite = v===1; }});
+}
+
+function desenhar(){
+  const w = innerWidth/2, h = innerHeight;
+  renderer.setScissorTest(true);
+  jogadores.forEach((j,i) => {
+    const cam = cameras[i], g = j.av.g;
+    g.updateMatrixWorld();
+    cam.position.set(j.av.corpo.position.x*.5, 2.4, 2.1); g.localToWorld(cam.position);
+    cam.lookAt(0, 1.1, i ? .5 : -.5);
+    jogadores.forEach(o => transparencia(o.av, o === j ? .3 : 1));
+    renderer.setViewport(i*w, 0, w, h); renderer.setScissor(i*w, 0, w, h);
+    renderer.render(cena, cam);
+  });
+}
+
+function hud(agora){
+  jogadores.forEach((j,i) => {
+    $("vida"+i).style.width = j.hp+"%";
+    $("aviso"+i).textContent = agora < j.avisoAte ? j.aviso : "";
+  });
+  $("tempo").textContent = estado === "luta" ? Math.max(0, Math.ceil(DURACAO-(agora-desde)/1000)) : DURACAO;
+  let t = "";
+  if(estado === "esperando"){
+    const ok = jogadores.map(j => agora-j.visto < 500 ? "✅" : "❌");
+    t = `Apareçam os dois<small>P1 ${ok[0]} &nbsp; P2 ${ok[1]}</small>`;
+  }else if(estado === "contagem")
+    t = `${Math.max(1, Math.ceil(3-(agora-desde)/1000))}<small>Fiquem parados, em guarda</small>`;
+  else if(estado === "luta" && agora-desde < 800) t = "LUTEM!";
+  else if(estado === "fim") t = vencedor + (agora-desde > 1500 ? "<small>Toque para revanche</small>" : "");
+  if(innerHeight > innerWidth) t = "↻ Deite o tablet";
+  if($("meio").innerHTML !== t) $("meio").innerHTML = t;
+}
+
+function loop(agora){
+  const dt = Math.min(.1, (agora-antes)/1000 || 0); antes = agora;
+  detectar(agora);
+  atualizar(agora);
+  jogadores.forEach(j => animar(j, agora, dt));
+  desenhar(); hud(agora);
+  requestAnimationFrame(loop);
+}
 
 function som(freq, dur, tipo="square"){
   if(!audio) return;
@@ -65,207 +288,40 @@ function som(freq, dur, tipo="square"){
   o.start(); o.stop(audio.currentTime+dur);
 }
 
+addEventListener("pointerdown", () => {
+  if(estado === "fim" && performance.now()-desde > 1500) reiniciar();
+});
+
 btn.onclick = async () => {
   btn.disabled = true;
   try{
-    audio ||= new (window.AudioContext || window.webkitAudioContext)();
-    audio.resume();
-    if(!navigator.mediaDevices?.getUserMedia)
-      throw new Error("Câmera indisponível. Abra o jogo por um endereço https://");
+    audio ||= new (window.AudioContext || window.webkitAudioContext)(); audio.resume();
+    if(!navigator.mediaDevices?.getUserMedia) throw new Error("Abra o jogo por um endereço https://");
     msg.textContent = "Abrindo a câmera...";
-    if(!video.srcObject){
-      video.srcObject = await navigator.mediaDevices.getUserMedia({
-        video:{facingMode:"user", width:{ideal:960}, height:{ideal:720}}, audio:false });
-    }
+    video.srcObject ||= await navigator.mediaDevices.getUserMedia({
+      video:{facingMode:"user", width:{ideal:960}, height:{ideal:720}}, audio:false });
     await video.play();
+    msg.textContent = "Carregando (só demora na primeira vez)...";
+    THREE = await import("https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js");
     if(!landmarker){
-      msg.textContent = "Carregando o detector (só demora na primeira vez)...";
       const { PoseLandmarker, FilesetResolver } = await import(CDN + "/vision_bundle.mjs");
-      const fileset = await FilesetResolver.forVisionTasks(CDN + "/wasm");
-      const opcoes = delegate => ({ baseOptions:{modelAssetPath:MODELO, delegate}, runningMode:"VIDEO", numPoses:2 });
-      try{ landmarker = await PoseLandmarker.createFromOptions(fileset, opcoes("GPU")); }
-      catch{ landmarker = await PoseLandmarker.createFromOptions(fileset, opcoes("CPU")); }
+      const fs = await FilesetResolver.forVisionTasks(CDN + "/wasm");
+      const op = delegate => ({ baseOptions:{modelAssetPath:MODELO, delegate}, runningMode:"VIDEO", numPoses:2 });
+      try{ landmarker = await PoseLandmarker.createFromOptions(fs, op("GPU")); }
+      catch{ landmarker = await PoseLandmarker.createFromOptions(fs, op("CPU")); }
     }
-    menu.classList.add("hide");
+    montarCena();
+    alvoPos = new THREE.Vector3(); direcao = new THREE.Vector3(); eixoY = new THREE.Vector3(0,1,0);
+    jogadores = [0,1].map(i => novo(i, criarAvatar(i)));
+    $("menu").classList.add("hide"); $("hud").classList.remove("hide");
     document.documentElement.requestFullscreen?.().catch(()=>{});
-    reiniciar();
+    mudar("esperando");
     requestAnimationFrame(loop);
   }catch(e){
     msg.textContent = "Erro: " + e.message;
     btn.disabled = false;
   }
 };
-
-function reiniciar(){
-  jogadores = [novo(0), novo(1)]; socos = []; textos = [];
-  mudar("esperando");
-}
-function mudar(e){ estado = e; tempoEstado = performance.now(); }
-
-// Área do vídeo na tela (sem cortar ninguém)
-function area(){
-  const vw = video.videoWidth||4, vh = video.videoHeight||3;
-  const s = Math.min(W/vw, H/vh), w = vw*s, h = vh*s;
-  return { x:(W-w)/2, y:(H-h)/2, w, h };
-}
-
-function detectar(agora){
-  if(video.readyState < 2 || video.currentTime === ultimoVideo) return;
-  ultimoVideo = video.currentTime;
-  const res = landmarker.detectForVideo(video, agora), a = area();
-  const poses = (res.landmarks||[]).map(lm => lm.map(p => ({
-    x: a.x + (1-p.x)*a.w, y: a.y + p.y*a.h, v: p.visibility ?? 1 })));
-  const cx = p => (p[11].x + p[12].x)/2;
-  poses.sort((p,q) => cx(p)-cx(q));
-  const lados = [null,null];
-  if(poses.length >= 2){ lados[0] = poses[0]; lados[1] = poses[poses.length-1]; }
-  else if(poses.length === 1) lados[cx(poses[0]) < W/2 ? 0 : 1] = poses[0];
-  jogadores.forEach((j,i) => {
-    if(lados[i]){ j.pose = lados[i]; j.visto = agora; analisar(j, agora); }
-    else if(agora - j.visto > 400) j.pose = null;
-  });
-}
-
-function escala(p){
-  const ombros = Math.hypot(p[11].x-p[12].x, p[11].y-p[12].y);
-  const tronco = Math.abs((p[23].y+p[24].y)/2 - (p[11].y+p[12].y)/2);
-  return Math.max(ombros, p[23].v > .5 ? tronco*.65 : 0, 30);
-}
-
-function analisar(j, agora){
-  const p = j.pose, s = escala(p), nariz = p[0];
-  const perto = m => m.v > .4 && Math.hypot(m.x-nariz.x, m.y-nariz.y) < s*1.1;
-  j.guarda = perto(p[15]) && perto(p[16]);
-  j.abaixado = j.base !== null && nariz.y - j.base > s*.55;
-
-  const dir = j.i === 0 ? 1 : -1;
-  [[11,15],[12,16]].forEach(([o,pu], k) => {
-    const mao = j.maos[k], ombro = p[o], pulso = p[pu];
-    if(pulso.v < .4){ mao.ext = null; return; }
-    const ext = (pulso.x-ombro.x)*dir / s;               // quanto o braço foi na direção do outro
-    const dt = (agora-mao.t)/1000;
-    const vel = mao.ext === null || dt > .3 ? 0 : (ext-mao.ext)/dt;
-    mao.ext = ext; mao.t = agora;
-    if(ext < .6) mao.armado = true;                      // precisa recolher antes do próximo soco
-    const altura = Math.abs(pulso.y-ombro.y) < s*.9;
-    if(estado === "luta" && mao.armado && ext > 1 && vel > 2 && altura && agora-j.ultimoSoco > ESPERA){
-      mao.armado = false; j.ultimoSoco = agora;
-      socos.push({ de:j.i, x:pulso.x, y:pulso.y, inicio:agora });
-      som(300, .08, "triangle");
-    }
-  });
-}
-
-function atualizar(agora){
-  const [a,b] = jogadores;
-  if(estado === "esperando"){
-    if(!(a.pose && b.pose)) tempoEstado = agora;
-    else if(agora - tempoEstado > 1500) mudar("contagem");
-  }else if(estado === "contagem"){
-    if(agora - tempoEstado > 3000){
-      jogadores.forEach(j => j.base = j.pose ? j.pose[0].y : null);
-      mudar("luta"); som(880, .6);
-    }
-  }else if(estado === "luta"){
-    socos = socos.filter(s => {
-      if(agora - s.inicio < VOO) return true;
-      acertar(s); return false;
-    });
-    const resta = DURACAO - (agora-tempoEstado)/1000;
-    if(a.hp <= 0 || b.hp <= 0 || resta <= 0){
-      vencedor = a.hp === b.hp ? "Empate!" : `Jogador ${a.hp > b.hp ? 1 : 2} venceu!`;
-      socos = []; mudar("fim"); som(150, .9, "sawtooth");
-    }
-  }
-}
-
-function acertar(s){
-  const alvo = jogadores[1-s.de];
-  if(!alvo.pose) return;
-  const x = alvo.pose[0].x, y = alvo.pose[0].y;
-  let texto, cor;
-  if(alvo.abaixado){ texto = "ESQUIVOU!"; cor = "#69f0ae"; som(600,.1,"sine"); }
-  else if(alvo.guarda){ texto = "DEFENDEU!"; cor = "#ffd740"; alvo.hp -= 2; som(200,.1); }
-  else { texto = "POW! -8"; cor = "#fff"; alvo.hp -= 8; som(90,.25,"sawtooth"); navigator.vibrate?.(80); }
-  alvo.hp = Math.max(0, alvo.hp);
-  textos.push({ texto, cor, x, y, inicio:performance.now() });
-}
-
-function escrever(t, x, y, tam, cor="#fff"){
-  ctx.font = `900 ${tam}px system-ui,sans-serif`;
-  ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.lineWidth = tam/8; ctx.strokeStyle = "#000"; ctx.lineJoin = "round";
-  ctx.strokeText(t,x,y); ctx.fillStyle = cor; ctx.fillText(t,x,y);
-}
-
-function bola(x,y,r,cor){
-  ctx.fillStyle = cor; ctx.strokeStyle = "#fff"; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill(); ctx.stroke();
-}
-
-function desenhar(agora){
-  ctx.fillStyle = "#111"; ctx.fillRect(0,0,W,H);
-  const a = area();
-  ctx.save(); ctx.translate(a.x+a.w, a.y); ctx.scale(-1,1);
-  ctx.drawImage(video, 0, 0, a.w, a.h); ctx.restore();
-
-  const u = Math.min(W,H);
-  for(const j of jogadores){
-    const p = j.pose; if(!p) continue;
-    const s = escala(p), cor = CORES[j.i];
-    ctx.strokeStyle = cor; ctx.lineWidth = 6; ctx.lineCap = "round";
-    for(const [m,n] of [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24]]){
-      ctx.beginPath(); ctx.moveTo(p[m].x,p[m].y); ctx.lineTo(p[n].x,p[n].y); ctx.stroke();
-    }
-    bola(p[15].x, p[15].y, s*.28, cor); bola(p[16].x, p[16].y, s*.28, cor);
-    escrever(`P${j.i+1}${j.guarda ? " 🛡️" : ""}`, p[0].x, p[0].y - s*.8, u*.05, cor);
-  }
-
-  for(const s of socos){
-    const alvo = jogadores[1-s.de].pose; if(!alvo) continue;
-    const t = Math.min(1, (agora-s.inicio)/VOO);
-    ctx.font = `${u*(.08+.06*t)}px serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    ctx.fillText("🥊", s.x+(alvo[0].x-s.x)*t, s.y+(alvo[0].y-s.y)*t);
-  }
-
-  textos = textos.filter(t => agora-t.inicio < 800);
-  for(const t of textos) escrever(t.texto, t.x, t.y - (agora-t.inicio)*.08, u*.07, t.cor);
-
-  const larg = W*.38, alt = Math.max(18, u*.04);
-  for(const j of jogadores){
-    const x = j.i === 0 ? W*.03 : W*.97-larg, cheio = larg*j.hp/100;
-    ctx.fillStyle = "#000a"; ctx.fillRect(x,16,larg,alt);
-    ctx.fillStyle = CORES[j.i]; ctx.fillRect(j.i === 0 ? x : x+larg-cheio, 16, cheio, alt);
-    ctx.strokeStyle = "#fff"; ctx.lineWidth = 3; ctx.strokeRect(x,16,larg,alt);
-    escrever(`Jogador ${j.i+1}: ${j.hp}`, x+larg/2, 16+alt+u*.035, u*.04);
-  }
-
-  if(estado === "esperando"){
-    const [p,q] = jogadores;
-    escrever(p.pose && q.pose ? "Preparem-se..." : "Esperando os 2 jogadores", W/2, H*.8, u*.06);
-    escrever(`P1 ${p.pose?"✅":"⬅️"}     ${q.pose?"✅":"➡️"} P2`, W/2, H*.9, u*.05);
-  }else if(estado === "contagem"){
-    escrever(Math.max(1, Math.ceil(3-(agora-tempoEstado)/1000)), W/2, H/2, u*.35);
-  }else if(estado === "luta"){
-    escrever(Math.max(0, Math.ceil(DURACAO-(agora-tempoEstado)/1000)), W/2, 16+alt/2, u*.08);
-    if(agora-tempoEstado < 800) escrever("LUTEM!", W/2, H/2, u*.2, "#ffd740");
-  }else if(estado === "fim"){
-    escrever(vencedor, W/2, H*.45, u*.11, "#ffd740");
-    if(agora-tempoEstado > 1500) escrever("Toque na tela para revanche", W/2, H*.6, u*.05);
-  }
-  if(H > W) escrever("↻ Deite o tablet", W/2, H*.15, u*.08);
-}
-
-canvas.addEventListener("pointerdown", () => {
-  if(estado === "fim" && performance.now()-tempoEstado > 1500) reiniciar();
-});
-
-function loop(agora){
-  detectar(agora);
-  atualizar(agora);
-  desenhar(agora);
-  requestAnimationFrame(loop);
-}
 </script>
 </body>
 </html>
